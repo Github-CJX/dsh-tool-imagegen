@@ -39,7 +39,7 @@
 - **一键修改 / 连续修改** — 任何一张生成图都能点「修改」直接变成待发送参考图，输入需求发送后生成新图；对新图再点「修改」即可无限连续改。对两类模型同一机制
 - **模型直接图生图（无需手动上传）** — 每次生成的图片会自动在工作目录保存一份，信封把「参考图路径」告知模型；用户说「把这张图改成…」时模型直接用该路径调用 `generate_image(image=路径)`，无需点「修改」重新上传。路径仅用于工具参数，模型被明确禁止在回复中展示
 - **存储清理** — 设置卡内嵌的「生图存储」区块：显示上传文件与附件对象占用，一键清理不被任何会话引用的孤儿文件（含已删除会话的历史图片）
-- **设置页可配置** — 侧栏 **插件** 页里的「对话内联生图」卡片：接口地址、API 密钥、模型名、默认尺寸（官方尺寸下拉）、默认张数，以及 6 个可选参数（画质/格式/背景/风格/审核/水印），每项 = **勾选框 + 可输入下拉**：勾选才使用，未勾选不发送上游、模型也不可见（默认全不勾）。参数优先级：模型显式传参 > 设置页默认 > 留空用上游默认
+- **设置页可配置** — 侧栏 **插件** → **已安装** → `@local/dsh-tool-imagegen` 组合包页面的设置表单：接口地址、API 密钥、模型名、默认尺寸（官方尺寸下拉）、默认张数，以及 6 个可选参数（画质/格式/背景/风格/审核/水印），每项 = **勾选框 + 可输入下拉**：勾选才使用，未勾选不发送上游、模型也不可见（默认全不勾）。参数优先级：模型显式传参 > 设置页默认 > 留空用上游默认
 - **走官方配置契约** — 设置不再由插件自建 HTTP 桥承载：`Config` schema 里带 `.volatile()` 的字段就是 GUI 表单，读写、版本栅栏、冲突检测、密钥脱敏全部由平台的 `configForms` 服务负责。保存后宿主靠 `loader/volatile-update` 重建系统提示与工具 schema，**无需重启**
 - **零配置迁移** — 插件行 id 就是旧插件用的设置命名空间 `dsh-imagegen`；旧 `settings.yaml` 里的 `dsh-imagegen:` 段由平台自带的迁移逻辑按行 id 自动折入，`apiUrl` / `apiKey` 无需手抄
 - **安全设计** —
@@ -51,7 +51,7 @@
 
 在 DSH Desktop 里，侧栏 **插件** → **添加插件** → 填入插件目录的**绝对路径**（如 `D:\dsh-work\imagegen-repo`），安装后**完全重启** DSH，然后：
 
-1. 侧栏 **插件** 页出现「对话内联生图」卡片 → 展开 → 填接口地址与 API 密钥 → 保存；
+1. 侧栏 **插件** → **已安装** → `@local/dsh-tool-imagegen` → 在组合包页面的设置表单里填接口地址与 API 密钥 → 保存；
 2. 在对话里说「生成一个猫咪的图片」。
 
 命令行等价写法：
@@ -159,7 +159,7 @@
 
 | 现象 | 原因 | 解决 |
 |---|---|---|
-| 升级 DSH 后插件整个加载失败，或配置卡完全不出现 | 0.2.0-rc.2 换掉了插件配置契约（`installSettingsSection` / `settings.plugin.item` 已删除；现在靠 `Config` 的 `.volatile()` 字段 + Plugins 页的 `plugins.item` 槽 + 平台的 `configForms` 服务） | 用最新版插件（本版已适配）；细节与自改注意事项见 [troubleshooting.md 第 0 条](docs/troubleshooting.md) |
+| 升级 DSH 后插件整个加载失败，或配置卡完全不出现 | 0.2.0-rc.2 换掉了插件配置契约（`installSettingsSection` / `settings.plugin.item` 已删除；现在靠 `Config` 的 `.volatile()` 字段 + 平台的 `configForms` 服务）；0.4 起第三方插件设置卡改为注册到 `plugins.bundle.config` / `plugins.row.config`，旧的 `plugins.item` 只用于官方内置设置页 | 用最新版插件（本版已适配 0.4.0-rc.1）；细节与自改注意事项见 [troubleshooting.md 第 0 条](docs/troubleshooting.md) |
 | 改了插件源码，重启后功能没变 | 装成了实体拷贝，或依赖指向的不是你在编辑的目录 | 本地路径装成 `link:` 时 DSH 直接加载源目录，重启即可；确认 `profiles/desktop/package.json` 的依赖是 `link:<你的目录>` |
 | 图生图报 `Unknown parameter: 'input_image'` | 旧版引擎把参考图塞进 `/images/generations` 的 JSON body，OpenAI 兼容网关拒绝 | 升级插件到最新版（图生图已改走标准 `/images/edits` multipart） |
 | 点「本地打开」报 **Windows 找不到文件** | 旧版临时文件名直接用了 `sha256:...` 附件 id，冒号被 NTFS 当作数据流分隔符 | 升级插件；新版文件名已清洗（`sha256_...`） |
@@ -183,6 +183,15 @@
 | 装完插件或换过 DSH 版本后，插件卡片还在，但 `generate_image` 工具不见了，fiber 是 `failed` | 旧版直接调 `ctx.webServer.register()`。返回的 disposer 被丢掉，而路由表本身不随 fiber 销毁：每次插件重载（任何 `plugin add` / `remove` 都会重载整棵树）都漏一条旧路由，下一次 apply 用同一路径注册就抛 `webserver: duplicate exact route`，整个 fiber 被判失败 | 升级到 0.2.1（四处注册都包进 `ctx.effect`，随 fiber 释放）；**重启 DSH** |
 
 ## 更新记录
+
+### 0.2.2 · 2026-12-29
+
+- 适配 DSH 0.4.0-rc.1：
+  - 设置卡从 `plugins.item` 迁移到组合包配置槽 `plugins.bundle.config`（key 为包名 `@local/dsh-tool-imagegen`）；
+  - 轮次卡片补上 `buildLocationData`，`tool/result` 只匹配 durable append 事件；
+  - `sendSession` 包装器透传并调用 0.4 新增的 `accept` 回调，修复发送状态可能不结算的问题；
+  - 更新 `engines.dsh` 为 `>=0.4.0-alpha.1 <0.5.0`。
+- 本地 `link:` 安装需先在插件目录安装依赖（`pnpm install`），否则宿主加载时找不到 `@deepseek-ai/schemastery`。
 
 ### 0.2.1 · 2026-11-25
 
@@ -211,7 +220,7 @@ dsh-tool-imagegen/
 │   ├── turn-definition.ts      # Turn Definition：从持久化会话事件折叠出每回合的生图结果
 │   ├── UploadedImageBubble.tsx # 「修改」暂存图片的用户气泡渲染
 │   ├── MaintenanceCard.tsx     # 设置卡内嵌的存储清理区块
-│   ├── SettingsCard.tsx        # 设置卡片（plugins.item 槽）
+│   ├── SettingsCard.tsx        # 设置卡片（plugins.bundle.config 槽）
 │   ├── settings-scope.ts       # 把平台 configForms 适配成本卡片用的 scope
 │   ├── settings-form.ts        # 暂存式表单模型（CardForm / 字段规格）
 │   ├── pending-upload.ts       # 每会话「修改」暂存草稿 store
@@ -259,8 +268,8 @@ node check-profile.mjs
 
 ## 兼容性
 
-- 目标客户端：**官方 DSH Desktop 0.2.0-rc.2 及更新**（本插件只支持官方发行版，见页首「⚠️ 只支持官方 DSH」）。
-- 已知可用的宿主：0.2.0-rc.2、0.2.1-rc.x、0.2.2-rc.5（本仓库提交这套修复时正在 0.2.2-rc.5 上跑）。
+- 目标客户端：**官方 DSH Desktop 0.4.x**（当前验证版本：0.4.0-rc.1；本插件只支持官方发行版，见页首「⚠️ 只支持官方 DSH」）。
+- 已在 0.4.0-rc.1 适配：设置卡注册在「插件 → 已安装 → @local/dsh-tool-imagegen」组合包页面；轮次卡片使用 0.4 的 `buildLocationData` Turn 数据契约；`sendSession` 包装器转交 0.4 新增的 `accept` 回调。
 - 插件以 `link:` 装在 `C:\Users\CJX\.dsh\profiles\desktop`，行 id `dsh-imagegen`。
 - 唯一运行时依赖：`@deepseek-ai/schemastery`（`Config` schema 用；其余 `@deepseek-ai/dsh-*` 服务由宿主提供，客户端用到的都是平台 seed 模块或 cordis 服务）。
 - 不依赖旧插件 `@dickpy/dsh-imagegen`（已彻底移除；行 id / 设置命名空间 `dsh-imagegen` 保留以自动继承旧配置）。

@@ -161,11 +161,13 @@ export function apply(ctx: ClientContext): void {
   }, 'dsh-tool-imagegen: settings scope invalidation')
 
   // Plugin configuration card: one staged form over the `dsh-imagegen` entry,
-  // registered into the Plugins page's `plugins.item` list slot — the same slot
-  // the shipped settings pages use. `whileServed` keeps the registration alive
-  // only while the Host actually serves that entry, so a deployment whose
-  // composition dropped the plugin (or whose settings service is read-only)
-  // shows no trace of the card instead of a dead control.
+  // registered into the Plugins page's `plugins.bundle.config` keyed slot. In
+  // DSH 0.4+ a third-party bundle's own configuration renders on the bundle's
+  // page, keyed by its npm package name; `plugins.item` is reserved for the
+  // official built-in settings pages. `whileServed` keeps the registration
+  // alive only while the Host actually serves that settings namespace, so a
+  // deployment whose composition dropped the plugin (or whose settings service
+  // is read-only) shows no trace of the card instead of a dead control.
   //
   // The storage-maintenance section lives INSIDE this card: a list slot holds
   // one entry per id, and the plugin owns exactly one settings page.
@@ -174,11 +176,9 @@ export function apply(ctx: ClientContext): void {
     ctx.effect(
       () => (forms === undefined
         ? () => {}
-        : forms.whileServed([ENTRY_ID], () => ctx.slots.inject('plugins.item', () => ctx.slots.register({
-          name: 'plugins.item',
-          id: ENTRY_ID,
-          order: 50,
-          label: () => t('cardTitle'),
+        : forms.whileServed([ENTRY_ID], () => ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: '@local/dsh-tool-imagegen',
           locale: NS,
           inject: (): ImageGenSettingsCardFace => ({
             ...settingsCard.inject(),
@@ -370,21 +370,22 @@ export function apply(ctx: ClientContext): void {
   // composer passes an AbortSignal that cancels the whole Host admission, and
   // dropping it would leave a cancelled submission running to completion.
   try {
-    const conversation = ctx.get('conversation') as {
-      sendSession: (
-        session: { sessionId?: string },
-        text: string,
-        attachmentIds: unknown[],
-        mode: unknown,
-        signal?: AbortSignal,
-      ) => Promise<unknown>
-    } | undefined
+  const conversation = ctx.get('conversation') as {
+    sendSession: (
+      session: { sessionId?: string },
+      text: string,
+      attachmentIds: unknown[],
+      mode: unknown,
+      signal?: AbortSignal,
+      accept?: () => void,
+    ) => Promise<unknown>
+  } | undefined
     if (conversation !== undefined && typeof conversation.sendSession === 'function') {
       const originalSend = conversation.sendSession.bind(conversation)
-      conversation.sendSession = (async (session, text, attachmentIds, mode, signal) => {
+      conversation.sendSession = (async (session, text, attachmentIds, mode, signal, accept) => {
         const sessionId = session?.sessionId
         const draft = typeof sessionId === 'string' && sessionId !== '' ? getPending(sessionId) : undefined
-        if (draft === undefined) return originalSend(session, text, attachmentIds, mode, signal)
+        if (draft === undefined) return originalSend(session, text, attachmentIds, mode, signal, accept)
         let response
         try {
           response = await bridgeFetch(UPLOAD_API.path, {
@@ -413,6 +414,12 @@ export function apply(ctx: ClientContext): void {
         // Consumed: the host enqueued the combined user message.
         setPending(sessionId, undefined)
         setPendingFailure(sessionId, undefined)
+        // DSH 0.4 added this callback so the composer can settle as soon as
+        // the Host has accepted the message, before the returned outcome.
+        // The wrapped sendSession must forward it (or invoke it on the
+        // alternate bridge path) or the composer can stay in its sending
+        // state while the echo renders.
+        accept?.()
         // The platform contract is a discriminated outcome; the composer only
         // distinguishes success from failure.
         return { kind: 'success' }

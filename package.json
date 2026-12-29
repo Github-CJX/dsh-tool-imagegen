@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-tool-imagegen",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -36,6 +36,9 @@
   ],
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.18.4"
+  },
+  "engines": {
+    "dsh": ">=0.4.0-alpha.1 <0.5.0"
   },
   "devDependencies": {
     "@types/react": "~18.3.1",

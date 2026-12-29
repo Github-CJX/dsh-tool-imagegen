@@ -1,10 +1,10 @@
 /**
  * The dsh-tool-imagegen settings card: api_url, api_key (secret, display-only
  * "set" state), model (default gpt-image-2, hand-editable), size, count, and
- * the plugin switches. Registers into the official `plugins.item` slot — the
- * Plugins page's list of configurable plugins, where this entry is the card's
- * one-liner in `view: 'summary'` and its body in `view: 'page'` — bound to the
- * platform's own configuration-form service for the `dsh-imagegen` entry.
+ * the plugin switches. Registers into the `plugins.bundle.config` keyed slot
+ * (DSH 0.4+), where the Plugins page renders a third-party bundle's own form
+ * on its bundle page with `view: 'page'`. Bound to the platform's own
+ * configuration-form service for the `dsh-imagegen` settings namespace.
  *
  * Performance: the card subscribes to the whole staged-form snapshot, so every
  * keystroke rebuilds it. To keep typing smooth the field controls are memoized
@@ -208,7 +208,7 @@ export class ImageGenSettingsCardController {
 
 /** Props the renderer binds for this card. */
 export type ImageGenSettingsCardProps =
-  PropsRuntime<'plugins.item'>
+  PropsRuntime<'plugins.bundle.config'>
   & PropsLocale<'dsh-imagegen'>
   & InjectFace<ImageGenSettingsCardFace>
 

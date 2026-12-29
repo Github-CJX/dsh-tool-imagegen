@@ -8,7 +8,8 @@
  *   - the bundle registers id "@local/dsh-tool-imagegen" via __ModuleLoader__.load
  *   - the factory exports { apply, inject } (inject a string array)
  *   - apply() runs without throwing, and registers the settings card into the
- *     Plugins page's `plugins.item` list slot, gated by configForms.whileServed
+ *     Plugins page's `plugins.bundle.config` keyed slot, gated by
+ *     configForms.whileServed
  *   - the card honours the slot's `view: 'summary' | 'page'` owner contract
  *   - the generate_image toolview and the shadowed user bubble still register
  *   - react is required, not bundled inline
@@ -179,8 +180,8 @@ const configForms = {
 }
 
 const conversationStub = {
-  async sendSession(session, text, attachmentIds, mode, signal) {
-    conversationStub.calls.push({ session, text, attachmentIds, mode, signal })
+  async sendSession(session, text, attachmentIds, mode, signal, accept) {
+    conversationStub.calls.push({ session, text, attachmentIds, mode, signal, accept })
     return { kind: 'success' }
   },
   calls: [],
@@ -234,14 +235,14 @@ try {
   check('apply() ran without throwing', true)
   check('no console.warn from apply (no registration failures)', warnings.length === 0, warnings.join(' | '))
 
-  const cards = registrations.filter((r) => r.name === 'plugins.item')
-  const card = cards.find((r) => r.id === ENTRY_ID)
+  const cards = registrations.filter((r) => r.name === 'plugins.bundle.config')
+  const card = cards.find((r) => r.key === '@local/dsh-tool-imagegen')
   const toolview = registrations.find((r) => r.name === 'tool.call.toolview')
   const bubble = registrations.find((r) => r.name === 'conversation.chat.node')
 
-  check('plugins.item card registered with the entry id', card !== undefined, `ids: ${cards.map((c) => c.id).join(', ')}`)
-  check('exactly one settings card (one entry per list id)', cards.length === 1)
-  check('settings card carries a label thunk', typeof card?.label === 'function' && card.label() === 't:cardTitle')
+  check('plugins.bundle.config card registered under the package name', card !== undefined,
+    `keys: ${cards.map((c) => c.key).join(', ')}`)
+  check('exactly one settings card', cards.length === 1)
   check('settings card locale is dsh-imagegen', card?.locale === 'dsh-imagegen')
   check('settings card registration is gated by whileServed([dsh-imagegen])',
     whileServedCalls.length === 1 && whileServedCalls[0].length === 1 && whileServedCalls[0][0] === ENTRY_ID)
@@ -316,6 +317,7 @@ try {
     {
       type: 'tool/result',
       seq: 12,
+      surfaceOp: 'append',
       data: {
         turn: 3,
         message: {
@@ -332,9 +334,10 @@ try {
   for (const event of events) {
     const match = definition.match(event)
     if (match === null) continue
+    const resolved = { ...match, event }
     state = match.role === 'start'
-      ? definition.start({}, match)
-      : definition.update({ state }, match)
+      ? definition.start({}, resolved)
+      : definition.update({ state }, resolved)
   }
   check('the fold keeps one settled call for the Turn',
     state?.calls?.length === 1 && state.calls[0].callId === 'call_1')
@@ -345,9 +348,17 @@ try {
   check('the fold records the settlement sequence',
     state?.calls?.[0]?.seq === 12)
 
+  const locationData = definition.buildLocationData({ state }, 'turn', null)
+  check('the definition publishes its Turn data via buildLocationData',
+    locationData?.kind === 'turn' && locationData.turn === 3
+      && locationData.key === 'imagegen-generated' && locationData.value === state)
+  check('an unchanged state reuses the previous Location data',
+    definition.buildLocationData({ state }, 'turn', locationData) === locationData)
+
   // A Turn that generated nothing must contribute nothing: the seat is shared
   // with the platform's other Turn-level artifacts.
-  const quiet = definition.match({ type: 'tool/result', seq: 20, data: { turn: 4, message: { toolCallId: 'call_2', content: [{ type: 'text', text: 'no picture' }] } } })
+  const quietEvent = { type: 'tool/result', seq: 20, surfaceOp: 'append', data: { turn: 4, message: { toolCallId: 'call_2', content: [{ type: 'text', text: 'no picture' }] } } }
+  const quiet = { ...definition.match(quietEvent), event: quietEvent }
   const quietState = definition.update(
     { state: { turn: 4, calls: [], callsByName: new Map() } },
     quiet,
@@ -355,6 +366,8 @@ try {
   check('a result without picture blocks folds to no call', quietState.calls.length === 0)
   check('an unrelated event is not matched',
     definition.match({ type: 'session/meta', seq: 21, data: { turn: 4 } }) === null)
+  check('a replacement-origin tool/result is not matched',
+    definition.match({ type: 'tool/result', seq: 22, surfaceOp: 'replace', data: { turn: 4, message: { toolCallId: 'call_3', content: [] } } }) === null)
 
   // Render the seat the way ui-chat does: the closing Turn's folded data plus
   // the injected face. A Turn that generated nothing MUST return null — the
@@ -422,11 +435,13 @@ try {
   // on the stub) is observable right after the call.
   const before = conversationStub.calls.length
   const signal = { aborted: false }
-  const resultPromise = wrappedSend({ sessionId: 'session-no-draft' }, 'hello', [], 'queue', signal)
+  const accept = () => {}
+  const resultPromise = wrappedSend({ sessionId: 'session-no-draft' }, 'hello', [], 'queue', signal, accept)
   check('sendSession wrapper forwards drafts-less sends', typeof resultPromise?.then === 'function' && conversationStub.calls.length === before + 1)
   const forwarded = conversationStub.calls[conversationStub.calls.length - 1]
   check('forwarded call preserves args', forwarded?.session?.sessionId === 'session-no-draft' && forwarded?.text === 'hello' && forwarded?.mode === 'queue')
-  check('forwarded call passes the AbortSignal through (5-arg platform signature)', forwarded?.signal === signal)
+  check('forwarded call passes the AbortSignal and accept callback through (6-arg platform signature)',
+    forwarded?.signal === signal && forwarded?.accept === accept)
   check('sendSession wrapper carries upload-bridge interception (pending draft path)', source.includes('dsh-tool-imagegen/upload'))
 } catch (error) {
   failures += 1

@@ -18,6 +18,11 @@
  * (本地打开 / 修改 / 全屏查看) live while the Turn is still open.
  */
 
+/** Only a durable append-origin tool/result may settle a call in DSH 0.4. */
+function isAppendToolResult(event: TurnEventLike): boolean {
+  return event.type === 'tool/result' && event.surfaceOp === 'append'
+}
+
 /** One picture of a settled call: the durable reference plus its position. */
 export interface GeneratedTurnImage {
   /** Durable attachment id (the platform's own reference). */
@@ -157,9 +162,19 @@ export interface TurnEventLike {
   seq?: unknown
   /** Event payload. */
   data?: unknown
+  /** DSH 0.4 surface marker; `append` is the durable transcript source. */
+  surfaceOp?: unknown
 }
 
-/** One match: which Turn the event belongs to, and how it folds. */
+/** One match result: which Turn the event belongs to, and how it folds. */
+export interface TurnMatchResult {
+  /** The Turn index (the Turn-data key). */
+  id: string
+  /** `start` opens the Turn's state; `update` folds into it. */
+  role: 'start' | 'update'
+}
+
+/** One engine-resolved match handed to `start`/`update`. */
 export interface TurnMatch {
   /** The Turn index (the Turn-data key). */
   id: string
@@ -190,15 +205,19 @@ export const generatedImagesDefinition = {
    * @param event - one session event.
    * @returns the Turn to fold into, or null to ignore the event.
    */
-  match(event: TurnEventLike): TurnMatch | null {
+  match(event: TurnEventLike): TurnMatchResult | null {
     const turn = numberField(event.data, 'turn')
     if (turn === undefined) return null
     if (event.type === 'turn/start') {
       traceStep('match', `turn/start turn=${turn}`)
-      return { id: String(turn), role: 'start', event }
+      return { id: String(turn), role: 'start' }
     }
-    if (event.type === 'tool/call') return { id: String(turn), role: 'update', event }
-    if (event.type === 'tool/result') return { id: String(turn), role: 'update', event }
+    if (event.type === 'tool/call') return { id: String(turn), role: 'update' }
+    // DSH 0.4 can replay non-surface compatibility history events alongside
+    // the append surface; only durable tool/result records may settle a call.
+    if (isAppendToolResult(event)) {
+      return { id: String(turn), role: 'update' }
+    }
     return null
   },
   /**
@@ -253,6 +272,43 @@ export const generatedImagesDefinition = {
     return {
       ...state,
       calls: [...state.calls, { callId, seq, prompt: promptOf(head?.argsRaw), images }],
+    }
+  },
+  /**
+   * Publish the folded state as Turn data under this Definition's kind.
+   *
+   * DSH 0.4 requires a Conversation Definition to return its Location data
+   * explicitly (a Definition's Context state is no longer published
+   * automatically). Without this the Turn-tail card never sees its primary
+   * `turn.data.get('imagegen-generated')` source and must read the whole
+   * session log over the fallback route for every Turn.
+   * @param context - the latest folded Context.
+   * @param scope - Location hierarchy level being materialized.
+   * @param previous - value from the preceding materialization.
+   * @returns this Turn's data, the same value when unchanged, or null.
+   */
+  buildLocationData(
+    context: { state?: GeneratedTurnData },
+    scope: string,
+    previous: { kind?: string; turn?: number; key?: string; value?: unknown } | null | undefined,
+  ) {
+    const state = context.state
+    if (scope !== 'turn' || state === undefined) return null
+    if (
+      previous !== null
+      && previous !== undefined
+      && previous.kind === 'turn'
+      && previous.turn === state.turn
+      && previous.key === GENERATED_IMAGES_KIND
+      && previous.value === state
+    ) {
+      return previous
+    }
+    return {
+      kind: 'turn',
+      turn: state.turn,
+      key: GENERATED_IMAGES_KIND,
+      value: state,
     }
   },
 }
