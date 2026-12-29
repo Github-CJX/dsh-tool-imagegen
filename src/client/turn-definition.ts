@@ -154,6 +154,44 @@ function promptOf(argsRaw: string | undefined): string {
   }
 }
 
+/**
+ * Read the prompt off a call's arguments in either shape the platform logs:
+ * a raw JSON string (top-level `tool/call`) or an already-parsed object
+ * (`tool/ptc-dispatch`, whose `arguments` is the normalized logged object).
+ */
+function promptOfArgs(value: unknown): string {
+  if (typeof value === 'string') return promptOf(value)
+  if (value === null || typeof value !== 'object') return ''
+  const prompt = (value as { prompt?: unknown }).prompt
+  return typeof prompt === 'string' ? prompt : ''
+}
+
+/**
+ * Turn index of every top-level tool call seen so far, keyed by call id.
+ *
+ * A PTC sub-call event (`tool/ptc-dispatch`) carries no `turn` of its own —
+ * only `rootCallId`, the top-level `tool/call` that ran the program. `match`
+ * must name the Turn before the registry hands the event to `update`, so the
+ * owning Turn is remembered here when the root `tool/call` is matched. Call ids
+ * are unique per session and the map is bounded, so stale entries from older
+ * Turns or sessions cannot collide.
+ */
+const ROOT_CALL_TURNS = new Map<string, number>()
+
+/** Cap on remembered root calls; the oldest entry is evicted first. */
+const ROOT_CALL_TURNS_LIMIT = 512
+
+/** Remember which Turn owns one top-level tool call. */
+function rememberRootCallTurn(callId: string, turn: number): void {
+  ROOT_CALL_TURNS.delete(callId)
+  ROOT_CALL_TURNS.set(callId, turn)
+  while (ROOT_CALL_TURNS.size > ROOT_CALL_TURNS_LIMIT) {
+    const oldest = ROOT_CALL_TURNS.keys().next()
+    if (oldest.done === true) break
+    ROOT_CALL_TURNS.delete(oldest.value)
+  }
+}
+
 /** The minimal event shape this definition reads (kept structural on purpose). */
 export interface TurnEventLike {
   /** Event type (`turn/start`, `tool/call`, `tool/result`, …). */
@@ -191,6 +229,33 @@ export interface TurnContext {
 }
 
 /**
+ * Fold one settled PTC sub-call into the Turn's picture list.
+ *
+ * PTC (`run_code` / programmatic tool calling) dispatches nested tools as
+ * `tool/ptc-dispatch` events instead of a top-level `tool/call` +
+ * `tool/result` pair. The event carries the sub-call id (`subCallId`, which is
+ * also the id the plugin's manifest/byte routes are keyed by), the logged
+ * arguments object and the settled content blocks — including the native
+ * `image` blocks the tool returned. Nothing about the picture changes; only the
+ * event type the projection has to read does.
+ */
+function foldPtcDispatch(state: GeneratedTurnData, event: TurnEventLike): GeneratedTurnData {
+  const data = event.data as Record<string, unknown> | null | undefined
+  if (stringField(data, 'name') !== 'generate_image') return state
+  if ((data as { isError?: unknown } | null | undefined)?.isError === true) return state
+  const callId = stringField(data, 'subCallId')
+  if (callId === undefined) return state
+  const images = picturesInContent((data as { content?: unknown } | null | undefined)?.content)
+  if (images.length === 0) return state
+  const seq = typeof event.seq === 'number' ? event.seq : 0
+  traceStep('update', `settled PTC call="${callId}" images=${images.length} turn=${state.turn}`)
+  return {
+    ...state,
+    calls: [...state.calls, { callId, seq, prompt: promptOfArgs((data as { arguments?: unknown }).arguments), images }],
+  }
+}
+
+/**
  * The Turn Definition. Registered with `ctx.uiConversation.events.register`;
  * its `kind` is the key the Turn-tail card reads through
  * `owner.turn.data.get(GENERATED_IMAGES_KIND)`.
@@ -207,12 +272,24 @@ export const generatedImagesDefinition = {
    */
   match(event: TurnEventLike): TurnMatchResult | null {
     const turn = numberField(event.data, 'turn')
+    // PTC sub-call settlements carry no `turn` of their own; resolve it from
+    // the top-level call that ran the program, remembered below.
+    if (event.type === 'tool/ptc-dispatch') {
+      const rootCallId = stringField(event.data, 'rootCallId')
+      if (rootCallId === undefined) return null
+      const owner = ROOT_CALL_TURNS.get(rootCallId)
+      return owner === undefined ? null : { id: String(owner), role: 'update' }
+    }
     if (turn === undefined) return null
     if (event.type === 'turn/start') {
       traceStep('match', `turn/start turn=${turn}`)
       return { id: String(turn), role: 'start' }
     }
-    if (event.type === 'tool/call') return { id: String(turn), role: 'update' }
+    if (event.type === 'tool/call') {
+      const callId = stringField(event.data, 'callId')
+      if (callId !== undefined) rememberRootCallTurn(callId, turn)
+      return { id: String(turn), role: 'update' }
+    }
     // DSH 0.4 can replay non-surface compatibility history events alongside
     // the append surface; only durable tool/result records may settle a call.
     if (isAppendToolResult(event)) {
@@ -246,6 +323,9 @@ export const generatedImagesDefinition = {
    */
   update(context: TurnContext, match: TurnMatch): GeneratedTurnData {
     const state = context.state
+    if (match.event.type === 'tool/ptc-dispatch') {
+      return foldPtcDispatch(state, match.event)
+    }
     if (match.event.type === 'tool/call') {
       const callId = stringField(match.event.data, 'callId')
       if (callId === undefined) return state
@@ -271,7 +351,7 @@ export const generatedImagesDefinition = {
     traceStep('update', `settled call="${state.callsByName.get(callId)?.name ?? '?'}" images=${images.length} turn=${state.turn}`)
     return {
       ...state,
-      calls: [...state.calls, { callId, seq, prompt: promptOf(head?.argsRaw), images }],
+      calls: [...state.calls, { callId, seq, prompt: promptOfArgs(head?.argsRaw), images }],
     }
   },
   /**

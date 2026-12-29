@@ -369,6 +369,38 @@ try {
   check('a replacement-origin tool/result is not matched',
     definition.match({ type: 'tool/result', seq: 22, surfaceOp: 'replace', data: { turn: 4, message: { toolCallId: 'call_3', content: [] } } }) === null)
 
+  // PTC (run_code programmatic tool calling): nested generate_image calls are
+  // logged as tool/ptc-dispatch events under a top-level run_code tool/call,
+  // never as a top-level tool/call + tool/result pair. The fold must resolve
+  // their Turn from the root call and keep the subCallId as the call id, since
+  // that is the key the plugin's manifest/byte routes use for a retained run.
+  const ptcRoot = 'call_ptc_root'
+  const ptcSub = 'call_ptc_root:ptc:1'
+  const ptcEvents = [
+    { type: 'tool/call', seq: 30, data: { turn: 3, callId: ptcRoot, name: 'run_code', arguments: '{}' } },
+    { type: 'tool/ptc-dispatch-start', seq: 31, data: { rootCallId: ptcRoot, parentCallId: ptcRoot, subCallId: ptcSub, name: 'generate_image', arguments: { prompt: '一只松鼠' } } },
+    { type: 'tool/ptc-dispatch', seq: 32, data: { rootCallId: ptcRoot, parentCallId: ptcRoot, subCallId: ptcSub, name: 'generate_image', arguments: { prompt: '一只松鼠' }, isError: false, content: [{ type: 'text', text: '已生成 1 张图片' }, { type: 'image', attachment: ATTACHMENT }] } },
+    { type: 'tool/ptc-dispatch', seq: 33, data: { rootCallId: ptcRoot, parentCallId: ptcRoot, subCallId: 'call_ptc_root:ptc:2', name: 'generate_image', arguments: { prompt: '失败的一只' }, isError: true, content: [{ type: 'image', attachment: ATTACHMENT }] } },
+  ]
+  let ptcState = { turn: 3, calls: [], callsByName: new Map() }
+  for (const event of ptcEvents) {
+    const match = definition.match(event)
+    if (match === null) continue
+    const resolved = { ...match, event }
+    ptcState = match.role === 'start' ? definition.start({}, resolved) : definition.update({ state: ptcState }, resolved)
+  }
+  check('a PTC-dispatched generate_image folds into its root call\'s Turn',
+    ptcState?.calls?.length === 1 && ptcState.calls[0].callId === ptcSub)
+  check('the PTC sub-call keeps its subCallId as the call id', ptcState?.calls?.[0]?.callId === ptcSub)
+  check('the PTC sub-call keeps the picture with its durable reference',
+    ptcState?.calls?.[0]?.images?.[0]?.attachmentId === 'sha256:aa11')
+  check('the PTC sub-call reads the prompt off the logged arguments object',
+    ptcState?.calls?.[0]?.prompt === '一只松鼠')
+  check('the PTC sub-call records the settlement sequence', ptcState?.calls?.[0]?.seq === 32)
+  check('a failed PTC dispatch contributes nothing', ptcState?.calls?.length === 1)
+  check('an unrelated PTC dispatch is not matched',
+    definition.match({ type: 'tool/ptc-dispatch', seq: 34, data: { rootCallId: 'call_unknown', subCallId: 'x:ptc:1', name: 'generate_image', arguments: {} } }) === null)
+
   // Render the seat the way ui-chat does: the closing Turn's folded data plus
   // the injected face. A Turn that generated nothing MUST return null — the
   // seat is shared with the platform's other Turn-level artifacts, so an empty

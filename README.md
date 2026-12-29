@@ -35,6 +35,7 @@
   - 回合进行中：`generate_image` 卡片内直接显示（此时工具组还在正文流里）
   - 回合结束后：同一批图片由轮次级卡片渲染在**该回合收尾正文的下方、可折叠工具组的之外**（`conversation.chat.turnTail`），所以生成的图读起来是答案的一部分，而不是工具调用的细节。默认「紧凑」会话视图会把已结束回合的工具调用折叠进过程组，只有轮次级卡片能在折叠状态下依然可见
   - 该卡片有两个数据来源：优先用客户端侧的 Turn Definition 折叠（零请求）；当它对本回合没有数据时（Definition 只看得见「注册之后」匹配到的事件，也可能有回合不在已加载窗口内）回退到宿主自己的 `GET /api/dsh-tool-imagegen/images?session=…`，由宿主从该会话**完整**日志里投影出「哪一回合的哪次调用产出了哪些图」
+- **PTC（`run_code`）子调用同样计入轮次卡片** — 在 `dsh-flash-presets` 的纯 PTC 预设（如 `flash-lean-ptc-v3-5`）等程序化工具调用模式下，`generate_image` 以 `tool/ptc-dispatch` 子调用事件落盘，而不是顶层 `tool/call` + `tool/result`。0.2.3 起，轮次投影（客户端 Turn Definition 与宿主回退路由）同样识别这类事件：按 `rootCallId` 归入所属回合、以 `subCallId` 作为清单/取图路由的调用键，生成的图照常挂到最终回复后面（而不是只留在会折叠的 `run_code` 工具卡片里）
 - **上传参考图（用对话自带的附件按钮）** — 直接用输入框的**原生附件上传**（回形针）：图片作为平台原生 `image` 块进入会话，多模态模型可直接看图。插件**不再提供自己的上传按钮**（旧版为纯文本模型另做了一套「待发送暂存」通道，现已移除，避免输入框出现两个上传入口）。上传后让模型「基于这张图改…」即可，模型也可以直接用 `generate_image(image=<附件 id 或工作目录路径>)`。
 - **一键修改 / 连续修改** — 任何一张生成图都能点「修改」直接变成待发送参考图，输入需求发送后生成新图；对新图再点「修改」即可无限连续改。对两类模型同一机制
 - **模型直接图生图（无需手动上传）** — 每次生成的图片会自动在工作目录保存一份，信封把「参考图路径」告知模型；用户说「把这张图改成…」时模型直接用该路径调用 `generate_image(image=路径)`，无需点「修改」重新上传。路径仅用于工具参数，模型被明确禁止在回复中展示
@@ -183,6 +184,14 @@
 | 装完插件或换过 DSH 版本后，插件卡片还在，但 `generate_image` 工具不见了，fiber 是 `failed` | 旧版直接调 `ctx.webServer.register()`。返回的 disposer 被丢掉，而路由表本身不随 fiber 销毁：每次插件重载（任何 `plugin add` / `remove` 都会重载整棵树）都漏一条旧路由，下一次 apply 用同一路径注册就抛 `webserver: duplicate exact route`，整个 fiber 被判失败 | 升级到 0.2.1（四处注册都包进 `ctx.effect`，随 fiber 释放）；**重启 DSH** |
 
 ## 更新记录
+
+### 0.2.3 · 2026-12-29
+
+- 修复（PTC / 程序化工具调用兼容）：在 `run_code` 内调用 `generate_image` 时，生成的图只显示在工具调用组里、不会挂到最终回复之后。
+  - 原因：PTC 子调用落盘为 `tool/ptc-dispatch` 事件（带 `rootCallId` / `subCallId`），不含顶层 `tool/call` + `tool/result` 对；轮次卡片的折叠与宿主回退投影只扫描后两者。
+  - 客户端 `turn-definition`：从根调用的 `tool/call` 记住所属回合，识别 `name === 'generate_image'` 的 `tool/ptc-dispatch`，以 `subCallId` 为调用键、从 `data.content` 的 `image` 块取图、从已解析的 `arguments` 对象取提示词。
+  - 宿主 `lib/routes.js`：`generatedImagesByTurn` 与 `imageRecordsInSession` 同步识别 PTC 子调用，重放/重启后的清单回退与取图路由对 `subCallId` 生效。
+  - 新增 `test-session-events.mjs` 与 `smoke-client.mjs` 的 PTC 回归用例。
 
 ### 0.2.2 · 2026-12-29
 

@@ -208,6 +208,61 @@ console.log('\nper-Turn projection (generatedImagesByTurn — the Turn-tail fall
     generatedImagesByTurn([{ type: 'turn/start', seq: 1, data: { turn: 1 } }]).length === 0)
 }
 
+console.log('\nper-Turn projection — PTC (run_code) sub-calls:')
+{
+  const ROOT = 'call_ptc_root'
+  const SUB = 'call_ptc_root:ptc:1'
+  const PTC_DISPATCH = {
+    type: 'tool/ptc-dispatch',
+    seq: 53,
+    data: {
+      rootCallId: ROOT,
+      parentCallId: ROOT,
+      subCallId: SUB,
+      name: 'generate_image',
+      // PTC logs arguments already parsed (an object), not a JSON string.
+      arguments: { prompt: '一只松鼠' },
+      isError: false,
+      content: [
+        { type: 'text', text: '已生成 1 张图片' },
+        { type: 'image', attachment: { ...ATTACHMENT, attachmentId: 'sha256:cc33' } },
+      ],
+    },
+  }
+  const PTC_EVENTS = [
+    { type: 'turn/start', seq: 50, data: { turn: 5 } },
+    { type: 'tool/call', seq: 51, data: { turn: 5, callId: ROOT, name: 'run_code', arguments: '{}' } },
+    { type: 'tool/ptc-dispatch-start', seq: 52, data: { rootCallId: ROOT, parentCallId: ROOT, subCallId: SUB, name: 'generate_image', arguments: { prompt: '一只松鼠' } } },
+    PTC_DISPATCH,
+    { type: 'tool/result', seq: 54, data: { turn: 5, message: { toolCallId: ROOT, content: [{ type: 'text', text: 'done' }] } } },
+    // A failed dispatch contributes nothing.
+    { ...PTC_DISPATCH, seq: 55, data: { ...PTC_DISPATCH.data, subCallId: 'call_ptc_root:ptc:2', isError: true } },
+    // A sibling non-image dispatch (fl_bash) is ignored even though the run holds an image.
+    { ...PTC_DISPATCH, seq: 56, data: { ...PTC_DISPATCH.data, subCallId: 'call_ptc_root:ptc:3', name: 'fl_bash' } },
+  ]
+  const turns = generatedImagesByTurn(PTC_EVENTS)
+  check('groups the PTC dispatch under its root call\'s Turn', turns.length === 1 && turns[0].turn === 5)
+  check('uses the subCallId (the manifest/byte route key) as callId',
+    turns[0].calls.length === 1 && turns[0].calls[0].callId === SUB)
+  check('reads the picture out of the dispatch content',
+    turns[0].calls[0].images.length === 1 && turns[0].calls[0].images[0].attachmentId === 'sha256:cc33')
+  check('indexes the picture within its call', turns[0].calls[0].images[0].index === 0)
+  check('reads the prompt off the logged arguments object', turns[0].calls[0].prompt === '一只松鼠')
+  check('reads the settlement sequence off the dispatch event', turns[0].calls[0].seq === 53)
+  check('skips failed and non-generate_image dispatches', turns[0].calls.length === 1)
+  check('a dispatch whose root call is unknown is ignored',
+    generatedImagesByTurn([{ ...PTC_DISPATCH, data: { ...PTC_DISPATCH.data, rootCallId: 'call_unknown' } }]).length === 0)
+
+  // The replay/after-restart manifest fallback must resolve a PTC sub-call too.
+  const records = imageRecordsInSession(PTC_EVENTS, SUB)
+  check('imageRecordsInSession resolves a PTC subCallId',
+    records.length === 1 && records[0].attachmentId === 'sha256:cc33')
+  check('imageRecordsInSession ignores failed PTC dispatches',
+    imageRecordsInSession(PTC_EVENTS, 'call_ptc_root:ptc:2').length === 0)
+  check('imageRecordsInSession does not answer for the run_code root call',
+    imageRecordsInSession(PTC_EVENTS, ROOT).length === 0)
+}
+
 console.log('\nsession-wide mode on the route:')
 {
   const route = makeGeneratedImageRoutes({
